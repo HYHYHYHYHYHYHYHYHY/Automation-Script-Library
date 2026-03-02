@@ -13,7 +13,15 @@ A centralized library of automation scripts for Microsoft Office applications, o
 ## Getting Started
 
 - See each folder's own README.md for setup instructions specific to that language.
-- Clone the repo: git clone https://github.com/your-username/Automation-Script-Library.git
+- Clone the repo: git clone https://github.com/HYHYHYHYHYHYHYHYHY/Automation-Script-Library.git
+
+## Current Scripts
+
+- Office Scripts:
+	- `OfficeScripts/Excel/Copy_DFDebugInfo_to_Corrections.ts`
+	- `OfficeScripts/Excel/Clear_Contents_Row3Onward_ActiveSheet.ts`
+- VBA:
+	- `VBA/Excel/DraftContractExpiryEmails.txt`
 
 ## Contributing
 
