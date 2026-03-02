@@ -1,0 +1,690 @@
+Option Explicit
+
+'some greeting is directed to worker or manager? need another test
+
+' ===== Optional named cell for global grouping mode =====
+' Valid: "Manager", "ManagerDirect", "Location", "Worker"
+Const NAME_GROUPMODE As String = "GroupByMode"
+
+' === Column constants for Sheet GST Fixed Term Employees - NA ===
+Const COL_FTWORKER_ID As String = "A"
+Const COL_FTWORKER_NAME As String = "C"
+Const COL_FTLOCATION As String = "G"
+Const COL_FTMANAGER As String = "N"
+Const COL_FTBUSINESS_TITLE As String = "K"
+Const COL_FTHRBP As String = "F"
+Const COL_FTEND_DATE As String = "D"
+Const COL_FTGROUPCOL As String = "T" ' per-row GroupByMode
+
+' === Column constants for Sheet GST All Contingent Workers - NA ===
+Const COL_CWWORKER_ID As String = "B"
+Const COL_CWWORKER_NAME As String = "A"
+Const COL_CWLOCATION As String = "Q"
+Const COL_CWMANAGER As String = "H"
+Const COL_CWBUSINESS_TITLE As String = "P"
+Const COL_CWHRBP As String = "E"
+Const COL_CWEND_DATE As String = "C"
+Const COL_CWGROUPCOL As String = "U" ' per-row GroupByMode
+
+' === Row constants ===
+Const HEADER_ROW_DATA As Long = 1
+Const DATA_START_ROW As Long = 2
+
+' === AllEEContactInfo columns ===
+Const COL_CONTACT_NAME As String = "B" ' Update this if the name column is different
+Const COL_CONTACT_EMAIL As String = "P" ' Update this if the email column is different
+
+Public Sub a_SortSheets()
+
+    ' Normalize sheet names
+    Dim fixedTermSheet As String, contingentSheet As String
+    fixedTermSheet = FindActualSheetName(ThisWorkbook, "GST Fixed Term Employees - NA")
+    contingentSheet = FindActualSheetName(ThisWorkbook, "GST All Contingent Workers - NA")
+
+    If Len(fixedTermSheet) = 0 Or Len(contingentSheet) = 0 Then
+        MsgBox "One or more sheets could not be found. Please check the sheet names.", vbExclamation
+        Exit Sub
+    End If
+
+    ' Sort "GST Fixed Term Employees - NA" by F, N, D (ascending)
+    SortSheetByColumns _
+        sheetName:=fixedTermSheet, _
+        keyColumns:=Array(COL_FTHRBP, COL_FTMANAGER, COL_FTEND_DATE), _
+        headerRow:=1
+
+    ' Sort "GST All Contingent Workers - NA" by E, H, C (ascending)
+    SortSheetByColumns _
+        sheetName:=contingentSheet, _
+        keyColumns:=Array(COL_CWHRBP, COL_CWMANAGER, COL_CWEND_DATE), _
+        headerRow:=1
+
+    MsgBox "Sorted GST Fixed Term, GST All Contingent Workers sheet by HRBP, Manager, End Date.", vbInformation
+End Sub
+
+Private Sub SortSheetByColumns(ByVal sheetName As String, ByVal keyColumns As Variant, ByVal headerRow As Long)
+    On Error GoTo CleanFail
+
+    Dim ws As Worksheet
+    Set ws = ThisWorkbook.Worksheets(sheetName)
+
+    Dim lastRow As Long, lastCol As Long
+    lastRow = LastUsedRow(ws)
+    lastCol = LastUsedCol(ws)
+
+    If lastRow < headerRow + 1 Then
+        ' Not enough rows to sort
+        Exit Sub
+    End If
+
+    Dim rngAll As Range
+    Set rngAll = ws.Range(ws.Cells(headerRow, 1), ws.Cells(lastRow, lastCol))
+
+    With ws.Sort
+        .SortFields.Clear
+
+        Dim i As Long, colIdx As Long
+        For i = LBound(keyColumns) To UBound(keyColumns)
+            colIdx = ColumnIndexFromLetter(CStr(keyColumns(i)))
+            If colIdx > 0 And colIdx <= lastCol Then
+                .SortFields.Add Key:=ws.Range(ws.Cells(headerRow + 1, colIdx), ws.Cells(lastRow, colIdx)), _
+                                SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+            End If
+        Next i
+
+        .SetRange rngAll
+        .Header = xlYes
+        .MatchCase = False
+        .Orientation = xlTopToBottom
+        .SortMethod = xlPinYin
+        .Apply
+    End With
+
+    Exit Sub
+
+CleanFail:
+    MsgBox "Sort failed on sheet '" & sheetName & "': " & Err.Description, vbExclamation
+End Sub
+
+' ---------- Helpers ----------
+
+Private Function LastUsedRow(ws As Worksheet) As Long
+    Dim f As Range
+    On Error Resume Next
+    Set f = ws.Cells.Find(What:="*", LookIn:=xlFormulas, LookAt:=xlPart, _
+                          SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+    On Error GoTo 0
+    If f Is Nothing Then
+        LastUsedRow = 1
+    Else
+        LastUsedRow = f.Row
+    End If
+End Function
+
+Private Function LastUsedCol(ws As Worksheet) As Long
+    Dim f As Range
+    On Error Resume Next
+    Set f = ws.Cells.Find(What:="*", LookIn:=xlFormulas, LookAt:=xlPart, _
+                          SearchOrder:=xlByColumns, SearchDirection:=xlPrevious)
+    On Error GoTo 0
+    If f Is Nothing Then
+        LastUsedCol = 1
+    Else
+        LastUsedCol = f.Column
+    End If
+End Function
+
+Private Function ColumnIndexFromLetter(colLetter As String) As Long
+    ' Works with A, B, ..., Z, AA, AB, ...
+    colLetter = UCase$(Trim$(colLetter))
+    On Error Resume Next
+    ColumnIndexFromLetter = ThisWorkbook.Worksheets(1).Range(colLetter & "1").Column
+    On Error GoTo 0
+End Function
+
+' =====================================================================================
+' ENTRY POINT
+' =====================================================================================
+Public Sub c_DraftContractExpiryEmails()
+    ProcessSheet "GST Fixed Term Employees - NA"
+    ProcessSheet "GST All Contingent Workers - NA"
+    MsgBox "Draft emails created successfully.", vbInformation
+End Sub
+
+' =====================================================================================
+' CORE: Process one data sheet
+' =====================================================================================
+Private Sub ProcessSheet(sheetName As String)
+    Dim wsData As Worksheet, wsContacts As Worksheet
+    Dim actualSheetName As String
+    
+    actualSheetName = FindActualSheetName(ActiveWorkbook, sheetName)
+    If Len(actualSheetName) = 0 Then
+        MsgBox "Sheet '" & sheetName & "' does not exist in ActiveWorkbook.", vbExclamation
+        Exit Sub
+    End If
+    
+    Set wsData = ActiveWorkbook.Worksheets(actualSheetName)
+    On Error Resume Next
+    Set wsContacts = ActiveWorkbook.Worksheets("AllEEContactInfo")
+    On Error GoTo 0
+    If wsContacts Is Nothing Then
+        MsgBox "Sheet 'AllEEContactInfo' not found in ActiveWorkbook. Cannot look up emails.", vbExclamation
+        Exit Sub
+    End If
+    
+    ' ===== Map columns for this sheet =====
+    Dim isFixedTerm As Boolean
+    isFixedTerm = IsFTSheet(actualSheetName)
+    
+    Dim COL_WORKER_ID As String, COL_WORKER_NAME As String, COL_LOCATION As String
+    Dim COL_BUSINESS_TITLE As String, COL_MANAGER As String, COL_HRBP As String
+    Dim COL_END_DATE As String, GROUPCOL As String
+    
+    If isFixedTerm Then
+        COL_WORKER_ID = COL_FTWORKER_ID
+        COL_WORKER_NAME = COL_FTWORKER_NAME
+        COL_LOCATION = COL_FTLOCATION
+        COL_MANAGER = COL_FTMANAGER
+        COL_BUSINESS_TITLE = COL_FTBUSINESS_TITLE
+        COL_HRBP = COL_FTHRBP
+        COL_END_DATE = COL_FTEND_DATE
+        GROUPCOL = COL_FTGROUPCOL
+    Else
+        COL_WORKER_ID = COL_CWWORKER_ID
+        COL_WORKER_NAME = COL_CWWORKER_NAME
+        COL_LOCATION = COL_CWLOCATION
+        COL_MANAGER = COL_CWMANAGER
+        COL_BUSINESS_TITLE = COL_CWBUSINESS_TITLE
+        COL_HRBP = COL_CWHRBP
+        COL_END_DATE = COL_CWEND_DATE
+        GROUPCOL = COL_CWGROUPCOL
+    End If
+    
+    ' ===== Global GroupByMode =====
+    Dim globalMode As String
+    On Error Resume Next
+    globalMode = UCase$(Trim$(CStr(ActiveWorkbook.Names(NAME_GROUPMODE).RefersToRange.Value)))
+    On Error GoTo 0
+    Select Case globalMode
+        Case "MANAGER", "MANAGERDIRECT", "LOCATION", "WORKER"
+            ' ok
+        Case Else
+            globalMode = "MANAGER" ' default
+    End Select
+    
+    ' ===== Performance settings =====
+    Dim priorCalcMode As XlCalculation
+    priorCalcMode = Application.Calculation
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+    Application.Calculation = xlCalculationManual
+    
+    Dim lastRow As Long, i As Long
+    lastRow = wsData.Cells(wsData.Rows.Count, 1).End(xlUp).Row
+    
+    ' Step 2: Grouping
+    Dim dictGroups As Object: Set dictGroups = CreateObject("Scripting.Dictionary")
+    Dim dictRecipients As Object: Set dictRecipients = CreateObject("Scripting.Dictionary")
+    Dim dictModePerGroup As Object: Set dictModePerGroup = CreateObject("Scripting.Dictionary")
+    
+    For i = DATA_START_ROW To lastRow
+        Dim rowMode As String
+        rowMode = UCase$(Trim$(CStr(wsData.Range(GROUPCOL & i).Value)))
+        If rowMode <> "MANAGER" And rowMode <> "MANAGERDIRECT" And _
+           rowMode <> "LOCATION" And rowMode <> "WORKER" Then
+            rowMode = globalMode
+        End If
+        
+        Dim groupKey As String
+        groupKey = ResolveGroupKey(wsData, i, rowMode, COL_MANAGER, COL_LOCATION, COL_WORKER_ID, COL_WORKER_NAME)
+        
+        Dim rowAddr As String
+        rowAddr = wsData.Range("A" & i).Resize(1, wsData.UsedRange.Columns.Count).Address
+        
+        If Not dictGroups.Exists(groupKey) Then
+            dictGroups.Add groupKey, rowAddr
+            dictModePerGroup.Add groupKey, rowMode
+        Else
+            dictGroups(groupKey) = dictGroups(groupKey) & "," & rowAddr
+        End If
+        
+        If Not dictRecipients.Exists(groupKey) Then
+            dictRecipients.Add groupKey, ResolveRecipientName(wsData, i, rowMode, groupKey, COL_MANAGER, COL_LOCATION, COL_WORKER_NAME, COL_HRBP)
+        End If
+    Next i
+    
+    ' Step 3: Create Outlook emails
+    Dim OutApp As Object: Set OutApp = CreateObject("Outlook.Application")
+    Dim grpKeyVar As Variant
+    
+    For Each grpKeyVar In dictGroups.Keys
+        Dim groupKeyStr As String
+        groupKeyStr = CStr(grpKeyVar)
+        
+        Dim sheetType As String
+        sheetType = IIf(isFixedTerm, "Fixed-Term Employee", "Contingent Worker")
+        
+        ' Group context setting for email subject
+        Dim groupContext As String
+        Select Case dictModePerGroup(groupKeyStr)
+            Case "MANAGER": groupContext = "Manager: " & groupKeyStr
+            Case "LOCATION": groupContext = "Location: " & groupKeyStr
+            Case Else: groupContext = "Worker: " & groupKeyStr
+        End Select
+        
+        ' Create temp workbook
+        Dim tempWB As Workbook, tempWS As Worksheet
+        Set tempWB = Workbooks.Add(xlWBATWorksheet)
+        Set tempWS = tempWB.Worksheets(1)
+        
+        wsData.Rows(HEADER_ROW_DATA).Copy tempWS.Rows(1)
+        
+        Dim arrRows() As String, r As Variant, nextRow As Long
+        arrRows = Split(dictGroups(groupKeyStr), ",")
+        nextRow = 2
+        For Each r In arrRows
+            wsData.Range(r).Copy tempWS.Rows(nextRow)
+            nextRow = nextRow + 1
+        Next r
+        
+        Dim tempDir As String, baseName As String, filePath As String
+        tempDir = GetSafeTempDir()
+        baseName = CleanFileName(groupKeyStr) & "_Contract_Expiry_" & Format(Now, "yyyymmdd_hhnnss")
+        filePath = tempDir & baseName & ".xlsx"
+        
+        Application.DisplayAlerts = False
+        On Error GoTo SaveErr
+        tempWB.SaveAs Filename:=filePath, FileFormat:=xlOpenXMLWorkbook
+        tempWB.Close False
+        Application.DisplayAlerts = True
+        GoTo SaveDone
+        
+SaveErr:
+        Dim simplePath As String
+        simplePath = tempDir & CleanFileName(groupKeyStr) & ".xlsx"
+        Err.Clear
+        On Error GoTo SaveErr2
+        tempWB.SaveAs Filename:=simplePath, FileFormat:=xlOpenXMLWorkbook
+        tempWB.Close False
+        Application.DisplayAlerts = True
+        filePath = simplePath
+        GoTo SaveDone
+        
+SaveErr2:
+        Application.DisplayAlerts = True
+        tempWB.Close False
+        MsgBox "Could not save the temporary attachment. Check write access to: " & tempDir, vbCritical
+        Exit Sub
+        
+SaveDone:
+        Dim recipientName As String, recipientEmail As String
+        recipientName = dictRecipients(groupKeyStr)
+        recipientEmail = GetEmail(wsContacts, recipientName)
+        
+        Dim greeting As String, empTable As String
+        greeting = IIf(Len(recipientName) > 0, "Hi " & GetFirstName(recipientName) & ",", "Hello,")
+        empTable = BuildEmployeeTable(wsData, arrRows, COL_WORKER_ID, COL_WORKER_NAME, COL_END_DATE, COL_MANAGER, COL_BUSINESS_TITLE, COL_LOCATION)
+        
+        'EDIT email template as necessary
+        
+        Dim OutMail As Object
+        Set OutMail = OutApp.CreateItem(0)
+        With OutMail
+            Dim account As Object
+            For Each account In OutApp.Session.Accounts
+                If account.SmtpAddress = "workdaysupport@ipexna.com" Then
+                    .SendUsingAccount = account
+                    Exit For
+                End If
+            Next account
+            
+            .To = recipientEmail
+            .CC = "workdaysupport@ipexna.com"
+            .Subject = "Reminder: Contract Expiry - " & sheetType & " [" & groupContext & "]"
+            .HTMLBody = "<p>" & greeting & "</p>" & _
+                        "<p>This is a reminder to review the following worker(s) with upcoming (within the next 6 weeks) or expired contracts:</p>" & _
+                        empTable & _
+                        "<p>(Expiry dates in red indicate the date has passed.)</p>" & _
+                        "<p><b>Next Steps:</b>" & _
+                        "<li><b>If the worker is at contract end or termination is planned, please reply with the last work date. (CC Payroll team for Fixed-Term Employees.) Workday Support will process the termination and position close. (Exception for Blue Collar Fixed-Term: Local HR handles termination.)</li>" & _
+                        "<li>Fixed-Term Employee renewal: Contact <a href=""mailto:ask.hr@ipexna.com"">AskHR</a> for offer letter and Workday update.</b></li>" & _
+                        "<li>Contingent Worker renewal: Obtain updated contract from Business or Legal, and share with <a href=""mailto:ask.hr@ipexna.com"">AskHR</a> for Workday update.</li>" & _
+                        "<p><b>Note:/<b>" & _
+                        "<li>All renewals require CEO Roundtable approval." & _
+                        "<li>For termination requests, please <b>send one email per worker</b> to workdaysupport@ipexna.com</p>" & _
+                        "<p>Regards,<br>" & Application.UserName & "<br>People Operations HRIS Workday Support | IPEX Management Inc.</p>"
+            .Attachments.Add filePath
+            .Display
+        End With
+        
+        On Error Resume Next
+        Kill filePath
+        On Error GoTo 0
+    Next grpKeyVar
+    
+CleanUp:
+    Application.ScreenUpdating = True
+    Application.EnableEvents = True
+    Application.DisplayAlerts = True
+    Application.Calculation = priorCalcMode
+End Sub
+
+
+' =====================================================================================
+' Helpers
+' =====================================================================================
+
+Private Function BuildEmployeeTable(wsData As Worksheet, arrRows() As String, _
+    colWorkerID As String, colWorkerName As String, colEndDate As String, _
+    colManager As String, colBusinessTitle As String, colLocation As String) As String
+
+    Dim empTable As String
+    empTable = "<table border='1' style='border-collapse:collapse;width:100%;'>" & _
+               "<tr style='background-color:#f2f2f2;'>" & _
+               "<th>Worker ID</th><th>Worker Name</th><th>Manager Name</th><th>Business Title</th><th>Contract Expiry</th><th>Location</th></tr>"
+
+    Dim r As Variant, rowNum As Long
+    Dim workerID As String, workerName As String, managerName As String, businessTitle As String, expDate As String, Location As String
+    Dim displayDate As String, styleExp As String
+
+    For Each r In arrRows
+        rowNum = wsData.Range(r).Row
+
+        workerID = CStr(wsData.Range(colWorkerID & rowNum).Value)
+        workerName = CStr(wsData.Range(colWorkerName & rowNum).Value)
+        managerName = CStr(wsData.Range(colManager & rowNum).Value)
+        businessTitle = CStr(wsData.Range(colBusinessTitle & rowNum).Value)
+        expDate = CStr(wsData.Range(colEndDate & rowNum).Value)
+        Location = CStr(wsData.Range(colLocation & rowNum).Value)
+
+        If Len(expDate) = 0 Then
+            displayDate = "Missing"
+            styleExp = " style='color:red;font-weight:bold;'"
+        ElseIf IsDate(expDate) Then
+            displayDate = expDate
+            styleExp = IIf(CDate(expDate) < Date, " style='color:red;font-weight:bold;'", "")
+        Else
+            displayDate = expDate
+            styleExp = ""
+        End If
+
+        empTable = empTable & "<tr>" & _
+            "<td>" & workerID & "</td>" & _
+            "<td>" & workerName & "</td>" & _
+            "<td>" & managerName & "</td>" & _
+            "<td>" & businessTitle & "</td>" & _
+            "<td" & styleExp & ">" & displayDate & "</td>" & _
+            "<td>" & Location & "</td>" & _
+            "</tr>"
+    Next r
+
+    BuildEmployeeTable = empTable & "</table>"
+End Function
+
+Private Function GetEmail(ws As Worksheet, name As String) As String
+    If Len(Trim$(name)) = 0 Then Exit Function
+    Dim r As Range
+    ' Ensure the column mappings are correct
+    Set r = ws.Range(COL_CONTACT_NAME & ":" & COL_CONTACT_NAME).Find(What:=name, LookIn:=xlValues, LookAt:=xlWhole)
+    If Not r Is Nothing Then
+        GetEmail = CStr(ws.Cells(r.Row, ws.Range(COL_CONTACT_EMAIL & "1").Column).Value)
+    Else
+        GetEmail = ""
+    End If
+End Function
+
+Private Function CleanFileName(strName As String) As String
+    Dim invalidChars As Variant, ch As Variant
+    ' Include additional characters like | [ ]
+    invalidChars = Array("\", "/", ":", "*", "?", """", "<", ">", "|", "[", "]", vbCr, vbLf, vbTab)
+
+    CleanFileName = Trim$(strName)
+    ' Replace invalid characters
+    For Each ch In invalidChars
+        CleanFileName = Replace(CleanFileName, ch, "_")
+    Next ch
+
+    ' Collapse repeating underscores
+    Do While InStr(CleanFileName, "__") > 0
+        CleanFileName = Replace(CleanFileName, "__", "_")
+    Loop
+
+    ' Trim length (avoid long path issues)
+    If Len(CleanFileName) > 60 Then
+        CleanFileName = Left$(CleanFileName, 60)
+    End If
+
+    ' Edge case: empty filename
+    If Len(CleanFileName) = 0 Then
+        CleanFileName = "Group"
+    End If
+End Function
+
+Private Function GetFirstName(fullName As String) As String
+    If Len(fullName) > 0 Then
+        GetFirstName = Split(fullName, " ")(0)
+    Else
+        GetFirstName = ""
+    End If
+End Function
+
+Private Function GetSafeTempDir() As String
+    Dim p As String
+    On Error Resume Next
+    p = Environ$("TEMP")
+    If Len(Dir$(p, vbDirectory)) = 0 Then p = Environ$("TMP")
+    If Len(Dir$(p, vbDirectory)) = 0 Then p = ActiveWorkbook.Path
+    On Error GoTo 0
+
+    If Len(p) = 0 Then p = CurDir$
+
+    If Right$(p, 1) <> "\" Then p = p & "\"
+    GetSafeTempDir = p
+End Function
+
+Private Function FindActualSheetName(wb As Workbook, targetName As String) As String
+    Dim s As Worksheet
+    Dim normalizedTarget As String: normalizedTarget = NormalizeName(targetName)
+
+    ' First pass: exact normalized match
+    For Each s In wb.Worksheets
+        If NormalizeName(s.name) = normalizedTarget Then
+            FindActualSheetName = s.name
+            Exit Function
+        End If
+    Next s
+
+    ' Second pass: starts-with (normalized)
+    For Each s In wb.Worksheets
+        If Left$(NormalizeName(s.name), Len(normalizedTarget)) = normalizedTarget Then
+            FindActualSheetName = s.name
+            Exit Function
+        End If
+    Next s
+
+    ' Third pass: contains (normalized)
+    For Each s In wb.Worksheets
+        If InStr(1, NormalizeName(s.name), normalizedTarget, vbTextCompare) > 0 Then
+            FindActualSheetName = s.name
+            Exit Function
+        End If
+    Next s
+
+    FindActualSheetName = "" ' not found
+End Function
+
+Private Function NormalizeName(s As String) As String
+    Dim t As String
+    t = UCase$(Trim$(s))
+    t = Replace(t, ChrW(8211), "-") ' en dash
+    t = Replace(t, ChrW(8212), "-") ' em dash
+    t = Replace(t, ChrW(160), " ")  ' non-breaking space
+    Do While InStr(t, "  ") > 0
+        t = Replace(t, "  ", " ")
+    Loop
+    NormalizeName = t
+End Function
+
+Private Function IsFTSheet(sheetName As String) As Boolean
+    IsFTSheet = (InStr(1, UCase$(sheetName), "FIXED TERM", vbTextCompare) > 0)
+End Function
+
+Private Function ResolveGroupKey(wsData As Worksheet, rowIndex As Long, rowMode As String, _
+    COL_MANAGER As String, COL_LOCATION As String, COL_WORKER_ID As String, COL_WORKER_NAME As String) As String
+
+    Dim manager As String, Location As String, workerID As String, workerName As String
+    manager = Trim$(CStr(wsData.Range(COL_MANAGER & rowIndex).Value))
+    Location = Trim$(CStr(wsData.Range(COL_LOCATION & rowIndex).Value))
+    workerID = Trim$(CStr(wsData.Range(COL_WORKER_ID & rowIndex).Value))
+    workerName = Trim$(CStr(wsData.Range(COL_WORKER_NAME & rowIndex).Value))
+
+    Select Case rowMode
+        Case "MANAGER", "MANAGERDIRECT"
+            ResolveGroupKey = IIf(Len(manager) > 0, manager, "(No Manager)")
+        Case "LOCATION"
+            ResolveGroupKey = IIf(Len(Location) > 0, Location, "(No Location)")
+        Case "WORKER"
+            If Len(workerName) > 0 Then
+                ResolveGroupKey = workerName
+            ElseIf Len(workerID) > 0 Then
+                ResolveGroupKey = workerID
+            Else
+                ResolveGroupKey = "(No Worker)"
+            End If
+        Case Else
+            ResolveGroupKey = "(Unspecified Group)"
+    End Select
+End Function
+
+Private Function ResolveRecipientName(wsData As Worksheet, rowIndex As Long, rowMode As String, groupKey As String, _
+    COL_MANAGER As String, COL_LOCATION As String, COL_WORKER_NAME As String, COL_HRBP As String) As String
+
+    ' Mapping:
+    '   MANAGER       -> HRBP (send HRBP, not Manager)
+    '   MANAGERDIRECT -> Manager (direct email)
+    '   LOCATION      -> HRBP (send HRBP, not Worker or Manager)
+    '   WORKER        -> HRBP (send HRBP, not Worker or Manager)
+    '   WORKERDIRECT  -> Worker (direct email)
+    Select Case rowMode
+        Case "MANAGER"
+            ResolveRecipientName = Trim$(CStr(wsData.Range(COL_HRBP & rowIndex).Value))
+        Case "MANAGERDIRECT"
+            ResolveRecipientName = Trim$(CStr(wsData.Range(COL_MANAGER & rowIndex).Value))
+        Case "LOCATION"
+            ResolveRecipientName = Trim$(CStr(wsData.Range(COL_HRBP & rowIndex).Value))
+        Case "WORKER"
+            ResolveRecipientName = Trim$(CStr(wsData.Range(COL_HRBP & rowIndex).Value))
+        Case "WORKERDIRECT"
+            ResolveRecipientName = Trim$(CStr(wsData.Range(COL_WORKER_NAME & rowIndex).Value))
+        Case Else
+            ResolveRecipientName = ""
+    End Select
+End Function
+
+
+' ===========================================================
+' Entry point A: Populate per-row GroupByMode for one sheet
+' Usage example: PopulateGroupByMode "GST Fixed Term Employees - NA"
+' ===========================================================
+Public Sub PopulateGroupByMode(ByVal sheetName As String)
+    Dim actualSheetName As String
+    actualSheetName = FindActualSheetName(ThisWorkbook, sheetName) ' Reuse your helper
+    If Len(actualSheetName) = 0 Then
+        MsgBox "Sheet '" & sheetName & "' does not exist.", vbExclamation
+        Exit Sub
+    End If
+
+    Dim wsData As Worksheet
+    Set wsData = ThisWorkbook.Worksheets(actualSheetName)
+
+    Dim priorCalcMode As XlCalculation
+    priorCalcMode = Application.Calculation
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+    Application.Calculation = xlCalculationManual
+
+    On Error GoTo CleanFail
+    
+    Dim COL_WORKER_ID As String, COL_MANAGER As String, GROUPCOL As String
+
+    ' Map column letters based on sheet type
+    If IsFTSheet(actualSheetName) Then
+        COL_WORKER_ID = COL_FTWORKER_ID
+        COL_MANAGER = COL_FTMANAGER
+        GROUPCOL = COL_FTGROUPCOL
+    Else
+        COL_WORKER_ID = COL_CWWORKER_ID
+        COL_MANAGER = COL_CWMANAGER
+        GROUPCOL = COL_CWGROUPCOL
+    End If
+
+    ' ---------- Determine last data row using Worker ID column ----------
+    Dim lastRow As Long
+    lastRow = wsData.Range(COL_WORKER_ID & wsData.Rows.Count).End(xlUp).Row
+    If lastRow < DATA_START_ROW Then GoTo CleanUp ' nothing to do
+
+    ' ---------- Build: Manager -> set of unique Worker IDs ----------
+    Dim dictMgrToWorkers As Object
+    Set dictMgrToWorkers = CreateObject("Scripting.Dictionary")
+    
+    Dim i As Long
+    For i = DATA_START_ROW To lastRow
+        Dim mgr As String, workerID As String
+        mgr = Trim$(CStr(wsData.Range(COL_MANAGER & i).Value))
+        workerID = Trim$(CStr(wsData.Range(COL_WORKER_ID & i).Value))
+
+        If Len(mgr) > 0 And Len(workerID) > 0 Then
+            If Not dictMgrToWorkers.Exists(mgr) Then
+                dictMgrToWorkers.Add mgr, CreateObject("Scripting.Dictionary")
+            End If
+            If Not dictMgrToWorkers(mgr).Exists(workerID) Then
+                dictMgrToWorkers(mgr).Add workerID, True
+            End If
+        End If
+    Next i
+
+    ' ---------- Write GroupByMode per row ----------
+    Dim modeValue As String, mgrCount As Long
+    For i = DATA_START_ROW To lastRow
+        mgr = Trim$(CStr(wsData.Range(COL_MANAGER & i).Value))
+
+        If Len(mgr) > 0 And dictMgrToWorkers.Exists(mgr) Then
+            mgrCount = dictMgrToWorkers(mgr).Count
+            modeValue = IIf(mgrCount >= 2, "Manager", "Worker")
+        Else
+            ' No manager or manager didnft collect any worker IDs => treat as Worker
+            modeValue = "Worker"
+        End If
+
+        wsData.Range(GROUPCOL & i).Value = modeValue
+    Next i
+
+CleanUp:
+    Application.ScreenUpdating = True
+    Application.EnableEvents = True
+    Application.DisplayAlerts = True
+    Application.Calculation = priorCalcMode
+    Exit Sub
+
+CleanFail:
+    MsgBox "PopulateGroupByMode failed on sheet '" & actualSheetName & "': " & Err.Description, vbExclamation
+    Resume CleanUp
+End Sub
+
+' ===========================================================
+' Entry point B (optional): Run for both GST sheets
+' ===========================================================
+Public Sub b_PopulateGroupByMode_All()
+    PopulateGroupByMode "GST Fixed Term Employees - NA"
+    PopulateGroupByMode "GST All Contingent Workers - NA"
+    MsgBox "GroupByMode column updated on both GST sheets.", vbInformation
+End Sub
+
+
+
+
+
+
+
